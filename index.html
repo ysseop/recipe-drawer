@@ -86,6 +86,8 @@ button,label[for]{cursor:pointer}
 .cover .cat{position:relative;font-size:11px;letter-spacing:.08em;opacity:.85;margin-bottom:4px;font-weight:700}
 .k-kor{background:var(--c-kor)}.k-west{background:var(--c-west)}.k-chn{background:var(--c-chn)}.k-jpn{background:var(--c-jpn)}.k-des{background:var(--c-des)}.k-etc{background:var(--c-etc)}
 .badge{position:absolute;left:8px;top:8px;z-index:2;background:rgba(0,0,0,.6);color:#fff;font-size:11px;font-weight:700;border-radius:6px;padding:2px 7px;letter-spacing:.04em}
+.card.pending .cover img{opacity:.5}
+.card.pending .badge{background:var(--accent,#d9412b)}
 .fav{position:absolute;right:8px;top:8px;z-index:2;width:32px;height:32px;border:0;border-radius:50%;background:rgba(0,0,0,.42);display:grid;place-items:center;padding:0}
 .fav svg{width:17px;height:17px}
 .meta{padding:10px 12px 12px;display:grid;gap:2px;min-width:0}
@@ -366,13 +368,19 @@ function render(){
 
   if(!loaded && !recipes.length){ $('countLine').textContent = '불러오는 중…'; $('grid').innerHTML = '<div class="empty">레시피를 불러오는 중이에요</div>'; return; }
   $('countLine').textContent = recipes.length ? '저장한 레시피 ' + recipes.length + '개' : '아직 저장한 레시피가 없어요';
-  if(!recipes.length){
+  if(!recipes.length && !quick){
     $('grid').innerHTML = '<div class="empty">유튜브에서 마음에 드는 요리 영상을 찾으면<br><b>공유 → 링크 복사</b> 후 <b>+ 저장</b>을 눌러 붙여넣으세요.<br>안드로이드는 공유 목록에서 <b>레시피 서랍</b>을 바로 고를 수 있어요.</div>';
     return;
   }
   const list = visible();
-  if(!list.length){ $('grid').innerHTML = '<div class="empty">' + (query ? '‘' + esc(query) + '’에 맞는 레시피가 없어요' : '이 분류에는 아직 레시피가 없어요') + '</div>'; return; }
-  $('grid').innerHTML = list.map(r =>
+  // 빠른 저장이 진행 중이면 맨 앞에 "정리 중" 카드
+  const qid = quick ? ytId(quick.url) : null;
+  const pend = quick ? '<div class="card pending" role="button" tabindex="0" data-pending="1" aria-label="AI 정리 중인 레시피">' +
+      '<div class="cbox"><div class="cover k-etc">' + (qid ? '<img alt="" src="' + esc(thumb(qid)) + '">' : '') + '</div></div>' +
+      '<span class="badge" id="pendSec">AI 정리 중</span>' +
+      '<div class="meta"><div class="name">레시피 정리 중…</div><div class="sub">끝나면 자동으로 저장돼요</div></div></div>' : '';
+  if(!list.length && !pend){ $('grid').innerHTML = '<div class="empty">' + (query ? '‘' + esc(query) + '’에 맞는 레시피가 없어요' : '이 분류에는 아직 레시피가 없어요') + '</div>'; return; }
+  $('grid').innerHTML = pend + list.map(r =>
     '<div class="card" role="button" tabindex="0" data-id="' + esc(r.id) + '" aria-label="' + esc(r.title) + '">' +
       '<button type="button" class="fav" data-fav="' + esc(r.id) + '" aria-label="' + (r.fav ? '즐겨찾기 해제' : '즐겨찾기') + '">' + STAR(r.fav) + '</button>' +
       '<div class="cbox">' + coverHTML(r) + '</div>' +
@@ -540,7 +548,7 @@ function openQuick(url){
       '<label class="f">유튜브 링크 <span class="h">붙여넣으면 바로 AI가 재료와 순서를 정리해서 저장해요</span>' +
         '<input class="in" id="qUrl" inputmode="url" autocomplete="off" placeholder="https://youtu.be/…" value="' + esc(url || '') + '"><span class="hint" id="qHint"></span></label>' +
       '<div class="prog" id="qProg" hidden><div class="ptext"><span id="qStage">영상을 불러오는 중</span><span id="qSec">0초</span></div><div class="bar"><i id="qBar"></i></div>' +
-        '<small>보통 30초~1분 걸려요. 창을 닫아도 정리가 끝나면 저장돼요.</small></div>' +
+        '<small>보통 20~40초 걸려요. 창을 닫고 다른 레시피를 봐도 돼요. 끝나면 목록에 저장돼요.</small></div>' +
       '<div class="actions" id="qFail" hidden><button type="button" class="btn primary" id="qRetry">다시 시도</button></div>' +
       '<button type="button" class="linkbtn" id="qManual">링크 없이 직접 입력하기</button>' +
     '</form>';
@@ -561,6 +569,7 @@ function quickCheck(){
   f.value = u; h.textContent = ''; startQuick(u);
 }
 function showQuickProgress(){
+  if(quick && $('pendSec')) $('pendSec').textContent = 'AI 정리 중 ' + Math.round((Date.now() - quick.t0) / 1000) + '초';
   const p = $('qProg'); if(!p || !quick) return;
   p.hidden = false; $('qFail').hidden = true; $('qUrl').disabled = true; $('qUrl').value = quick.url; $('qManual').hidden = true;
   const tick = () => {
@@ -576,25 +585,31 @@ async function startQuick(u){
   quick = {url: u, t0: Date.now()};
   quick.timer = setInterval(() => showQuickProgress(), 1000);
   showQuickProgress();
+  render();
   try{
-    const d = await api('POST', {action:'analyze', url: u});
-    const r = d.recipe;
-    if(!(r.cards || []).length) throw new Error('AI가 단계를 찾지 못했어요');
-    const meta = await api('GET', {action:'meta', url: u}).catch(() => ({}));
-    const rec = {
-      title: r.title || meta.title || '새 레시피', url: u, videoId: ytId(u) || '', channel: r.channel || meta.channel || '',
-      cat: r.cat || 'etc', minutes: r.minutes || 0, servings: r.servings || 0, start: 0,
-      ingredients: r.ingredients || [], memo: r.memo || '', cards: r.cards || [], fav: false
-    };
-    const s = await api('POST', {action:'save', recipe: rec});
+    let s;
+    try{
+      // 서버가 AI 정리와 저장을 한 번에 (앱을 닫아도 서버에서 끝까지 저장됨)
+      s = await api('POST', {action:'quick', url: u});
+    }catch(e){
+      if(e.message !== 'unknown action') throw e;
+      // 예전 서버: 정리 → 저장 두 번 요청
+      const r = (await api('POST', {action:'analyze', url: u})).recipe;
+      if(!(r.cards || []).length) throw new Error('AI가 단계를 찾지 못했어요');
+      s = await api('POST', {action:'save', recipe: {
+        title: r.title || '새 레시피', url: u, videoId: ytId(u) || '', channel: r.channel || '',
+        cat: r.cat || 'etc', minutes: r.minutes || 0, servings: r.servings || 0, start: 0,
+        ingredients: r.ingredients || [], memo: r.memo || '', cards: r.cards || [], fav: false}});
+    }
+    clearInterval(quick.timer); quick = null;
     upsertLocal(s.recipe);
     const stillOpen = !$('editor').hidden && $('qProg');
     if($('qBar')) $('qBar').style.width = '100%';
-    clearInterval(quick.timer); quick = null;
     if(stillOpen){ $('editor').hidden = true; openDetail(s.recipe.id); }
-    toast('‘' + s.recipe.title + '’ 정리해서 저장했어요');
+    toast(s.dup ? '이미 저장한 레시피예요' : '‘' + s.recipe.title + '’ 정리해서 저장했어요');
   }catch(err){
-    clearInterval(quick.timer); quick = null;
+    if(quick){ clearInterval(quick.timer); quick = null; }
+    render();
     if(!$('qProg') || $('editor').hidden){ toast('레시피 정리에 실패했어요. 다시 저장해 주세요.'); return; }
     $('qProg').hidden = true; $('qFail').hidden = false; $('qManual').hidden = false; $('qUrl').disabled = false;
     $('qHint').className = 'hint bad';
@@ -732,9 +747,10 @@ $('grid').addEventListener('click', async e => {
     catch(err){ upsertLocal(r); toast('즐겨찾기를 저장하지 못했어요'); }
     return;
   }
-  const c = e.target.closest('.card'); if(c) openDetail(c.dataset.id);
+  const c = e.target.closest('.card'); if(!c) return;
+  if(c.dataset.pending) openQuick(); else openDetail(c.dataset.id);
 });
-$('grid').addEventListener('keydown', e => { if((e.key === 'Enter' || e.key === ' ') && e.target.classList.contains('card')){ e.preventDefault(); openDetail(e.target.dataset.id); } });
+$('grid').addEventListener('keydown', e => { if((e.key === 'Enter' || e.key === ' ') && e.target.classList.contains('card')){ e.preventDefault(); if(e.target.dataset.pending) openQuick(); else openDetail(e.target.dataset.id); } });
 
 $('detail').addEventListener('click', async e => {
   if(e.target === $('detail') || e.target.closest('[data-close]')){ closeDetail(); return; }
